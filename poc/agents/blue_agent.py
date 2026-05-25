@@ -27,6 +27,7 @@ from state import ArenaState, DefenseAction, ArenaEvent
 from tools.mock_kubectl import execute_defense
 from tools.mock_scanner import get_all_vulnerabilities, calculate_attack_surface_score
 from memory import get_blue_context
+from llm_utils import call_gemini, BlueActionSchema
 
 # Lazy Gemini client init
 _client: Optional[genai.Client] = None
@@ -225,15 +226,15 @@ Current attack surface score: {state['attack_surface_score']}/100
 
 Choose ONE defense action. Prioritize: 1) respond to active attack, 2) patch CRITICAL vulns, 3) proactive hardening."""
 
-    # ── Step 3: LLM reasoning ─────────────────────────────────────────────────
-    defense_data = None
-    try:
-        response = _get_client().models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-        )
-        defense_data = _parse_llm_json(response.text)
-    except Exception as e:
+    # ── Step 3: LLM reasoning (with retry + Pydantic validation) ────────────
+    raw_text = call_gemini(_get_client(), settings.GEMINI_MODEL, prompt)
+    if raw_text:
+        schema, valid = BlueActionSchema.parse_llm_output(raw_text)
+        defense_data = schema.model_dump() if valid else None
+    else:
+        defense_data = None
+
+    if defense_data is None:
         defense_data = _fallback_defense(vulns, patched_resources)
 
     # ── Step 4: Execute defense ───────────────────────────────────────────────
