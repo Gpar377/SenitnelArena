@@ -24,6 +24,7 @@ from config import settings
 from state import ArenaState, AttackAction, ArenaEvent
 from tools.mock_scanner import get_all_vulnerabilities, calculate_attack_surface_score
 from memory import get_red_context
+from llm_utils import call_gemini, RedActionSchema
 
 # Lazy Gemini client init
 _client: Optional[genai.Client] = None
@@ -142,15 +143,15 @@ ATTACK SURFACE SCORE: {current_score}/100
 Round: {round_num}/{state['max_rounds']}
 Choose your next attack. Remember: chain vulnerabilities, avoid patched resources."""
 
-    # ── Step 3: LLM reasoning ─────────────────────────────────────────────────
-    proposed_attack_data = None
-    try:
-        response = _get_client().models.generate_content(
-            model=settings.GEMINI_MODEL,
-            contents=prompt,
-        )
-        proposed_attack_data = _parse_llm_json(response.text)
-    except Exception as e:
+    # ── Step 3: LLM reasoning (with retry + Pydantic validation) ────────────
+    raw_text = call_gemini(_get_client(), settings.GEMINI_MODEL, prompt)
+    if raw_text:
+        schema, valid = RedActionSchema.parse_llm_output(raw_text)
+        proposed_attack_data = schema.model_dump() if valid else None
+    else:
+        proposed_attack_data = None
+
+    if proposed_attack_data is None:
         proposed_attack_data = _generate_fallback_attack(unpatched_vulns, round_num)
 
     # ── Step 4: Structure the action ──────────────────────────────────────────
